@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/shaka-player@4.16.2/dist/controls.css">
+  <style>
+    *{margin:0;padding:0;box-sizing:border-box}
+    html,body{width:100%;height:100%;background:#0a0a0a;overflow:hidden;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
+    #player-container{position:fixed;inset:0;background:#000;display:flex;align-items:center;justify-content:center}
+    video{width:100%;height:100%;object-fit:contain;background:#000}
+    #status{position:fixed;top:max(16px,env(safe-area-inset-top));right:16px;z-index:9997;display:flex;align-items:center;gap:7px;padding:6px 15px 6px 11px;background:rgba(10,10,10,.88);border:1px solid rgba(255,255,255,.07);font-size:11.5px;font-weight:500;letter-spacing:.2px;border-radius:24px;pointer-events:none;opacity:0;transition:opacity .25s ease,transform .25s ease;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);white-space:nowrap;box-shadow:0 2px 14px rgba(0,0,0,.45);color:#c0c0c0}
+    #status.show{opacity:1;transform:translateY(0)}
+    .st-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;display:inline-block;background:#60a5fa}
+    #status.live .st-dot{background:#22d3a0;animation:dot-pulse 2s ease-in-out infinite}
+    #status.warn .st-dot{background:#fb923c;animation:dot-pulse 1s ease-in-out infinite}
+    #status.err .st-dot{background:#f87171}
+    @keyframes dot-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.55)}}
+    .sp-fit-btn{background:transparent!important;border:none!important;cursor:pointer!important;padding:0 7px!important;min-width:auto!important;opacity:.75;display:flex;align-items:center;justify-content:center;height:100%;transition:opacity .15s;color:#fff!important}
+    .sp-fit-btn:hover{opacity:1}
+    .fit-pill{font-size:10px;font-weight:700;letter-spacing:.4px;padding:3px 7px;border-radius:4px;line-height:1;border:1.5px solid rgba(255,255,255,.28);color:rgba(255,255,255,.8);pointer-events:none;white-space:nowrap;transition:border-color .2s,color .2s}
+    .sp-fit-btn:hover .fit-pill{border-color:rgba(255,255,255,.55);color:#fff}
+    .sp-fit-btn.mode-fill .fit-pill{border-color:#38bdf8;color:#38bdf8}
+    .sp-fit-btn.mode-cover .fit-pill{border-color:#a78bfa;color:#a78bfa}
+    .shaka-controls-container button{color:#fff!important}
+    .shaka-video-container{background-color:#000!important}
+    @media(max-width:380px){.fit-pill{font-size:9px;padding:2px 5px}}
+  </style>
+</head>
+<body>
+
+<div id="player-container">
+  <video id="video" autoplay muted playsinline preload="metadata"></video>
+</div>
+
+<div id="status"><span class="st-dot"></span><span id="statusText">Live</span></div>
+
+<script src="https://cdn.jsdelivr.net/npm/shaka-player@4.16.2/dist/shaka-player.ui.min.js"></script>
+
+<script>
+(function () {
+  "use strict";
+
+  const CONFIG = {
+    // API disabled — always use Colors HD fallback below
+    apiUrl: "",
+    channelId: "ColorsHD",
+    fallback: {
+      streamUrl: "https://jiotvpllive.cdn.jio.com/bpk-tv/ColorsHD_BTS/WDVLive/index.mpd",
+      drmKeys: [
+        "02accf961aa2529ea3efa1091dcaeeaf:df5b7a40fb82f42e494020df27616889",
+        "59a2d4673c975bc690c5b542fcdcc05b:2bafe6ec89b3920bf9566f28f56eed6b",
+        "1d7a8345bdd5523a92c7929fbff30eae:62619f96edbe92a31944ffc7cc090fe7",
+        "d70c4758660e5a3ca5a86779b9dbd510:a9d76a696dbe5f2d9be4f6145c213200",
+        "d795afc8c275556ebd92b598bc963181:8ff79d0b30cf79b69a65938c4de96265"
+      ],
+      cookie: "hdnea=st=1797771263~exp=1797792863~acl=/bpk-tv/ColorsHD_BTS/WDVLive/*~hmac=f4db4af908bca16e8e98513382b7cad5795bab2fae429ad1c02ac50e19bed67c",
+      userAgent: "Comotazze/5.0"
+    }
+  };
+
+  const video = document.getElementById("video");
+  const container = document.getElementById("player-container");
+  const statusEl = document.getElementById("status");
+  const statusText = document.getElementById("statusText");
+
+  let statusTimer = null;
+  function setStatus(msg, type, dur) {
+    if (!statusEl) return;
+    statusText.textContent = msg || "Live";
+    statusEl.className = "show " + (type || "live");
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+    if (dur !== 0) {
+      statusTimer = setTimeout(function () {
+        statusEl.className = statusEl.className.replace("show", "").trim();
+        statusTimer = null;
+      }, dur || 4000);
+    }
+  }
+
+  async function fetchChannel(id) {
+    const res = await fetch(CONFIG.apiUrl, { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    let channels = Array.isArray(data)
+      ? data
+      : (data.channels || data.data || data.items || []);
+    const channel = channels.find(function (c) {
+      return c && (c.id === id || c.name === id);
+    });
+    if (!channel) throw new Error("Channel " + id + " not found");
+    return channel;
+  }
+
+  function parsePipedSource(raw) {
+    if (!raw || typeof raw !== "string" || raw.indexOf("|") === -1) {
+      return { url: raw || "", params: {} };
+    }
+    const idx = raw.indexOf("|");
+    const url = raw.slice(0, idx).trim();
+    const rest = raw.slice(idx + 1);
+    const params = {};
+    rest.split("&").forEach(function (pair) {
+      const eq = pair.indexOf("=");
+      if (eq === -1) return;
+      params[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+    });
+    return { url: url, params: params };
+  }
+
+  function injectFitButton(containerEl, videoEl) {
+    const panel = containerEl.querySelector(".shaka-controls-button-panel");
+    if (!panel) return false;
+
+    const anchor = panel.querySelector(".shaka-fullscreen-button");
+    const FITS = ["contain", "fill", "cover"];
+    const FIT_LABELS = { contain: "Fit", fill: "Fill", cover: "Zoom" };
+    let fitIdx = 0;
+
+    const fitBtn = document.createElement("button");
+    fitBtn.className = "sp-fit-btn";
+    fitBtn.title = "Video Fit: " + FIT_LABELS.contain;
+    fitBtn.setAttribute("aria-label", "Cycle Video Fit Mode");
+    fitBtn.innerHTML = '<span class="fit-pill">—</span>';
+
+    if (anchor) panel.insertBefore(fitBtn, anchor);
+    else panel.appendChild(fitBtn);
+
+    let currentRatio = "—";
+
+    function applyFit(i) {
+      fitIdx = i;
+      const m = FITS[i];
+      videoEl.classList.remove("mode-fill", "mode-cover");
+      if (m === "fill") videoEl.classList.add("mode-fill");
+      if (m === "cover") videoEl.classList.add("mode-cover");
+      fitBtn.classList.remove("mode-fill", "mode-cover");
+      if (m !== "contain") fitBtn.classList.add("mode-" + m);
+      fitBtn.title = "Video Fit: " + FIT_LABELS[m];
+      const pill = fitBtn.querySelector(".fit-pill");
+      if (pill) pill.textContent = (m === "contain") ? currentRatio : FIT_LABELS[m];
+    }
+
+    fitBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      applyFit((fitIdx + 1) % FITS.length);
+    });
+
+    ["fullscreenchange", "webkitfullscreenchange"].forEach(function (ev) {
+      document.addEventListener(ev, function () {
+        if (!(document.fullscreenElement || document.webkitFullscreenElement)) applyFit(0);
+      });
+    });
+
+    function ratioLabel(w, h) {
+      if (!w || !h) return "—";
+      function gcd(a, b) { return b ? gcd(b, a % b) : a; }
+      const g = gcd(w, h) || 1, rw = w / g, rh = h / g;
+      const named = { "16:9": 16 / 9, "4:3": 4 / 3, "21:9": 21 / 9, "1:1": 1, "9:16": 9 / 16, "3:2": 3 / 2, "5:4": 5 / 4, "2:1": 2 };
+      const real = w / h;
+      let best = null, bestD = 0.02;
+      Object.keys(named).forEach(function (k) {
+        const d = Math.abs(named[k] - real);
+        if (d < bestD) { bestD = d; best = k; }
+      });
+      if (best) return best;
+      if (rw <= 40 && rh <= 40) return rw + ":" + rh;
+      return real.toFixed(2) + ":1";
+    }
+
+    let ratioTries = 0;
+    function updateRatio() {
+      const pill = fitBtn.querySelector(".fit-pill");
+      if (!pill) return;
+      if (videoEl.videoWidth > 0) {
+        currentRatio = ratioLabel(videoEl.videoWidth, videoEl.videoHeight);
+        if (FITS[fitIdx] === "contain") pill.textContent = currentRatio;
+        ratioTries = 0;
+      } else if (ratioTries < 15) {
+        ratioTries++;
+        setTimeout(updateRatio, 700);
+      }
+    }
+
+    videoEl.addEventListener("loadedmetadata", function () { ratioTries = 0; updateRatio(); });
+    videoEl.addEventListener("resize", updateRatio);
+    videoEl.addEventListener("timeupdate", function onFirstFrame() {
+      videoEl.removeEventListener("timeupdate", onFirstFrame);
+      updateRatio();
+    });
+    updateRatio();
+
+    return true;
+  }
+
+  function buildClearKeys(keyArray) {
+    const clearKeys = {};
+    if (!Array.isArray(keyArray)) return clearKeys;
+    keyArray.forEach(function (pair) {
+      if (!pair || typeof pair !== "string") return;
+      const idx = pair.indexOf(":");
+      if (idx === -1) return;
+      const kid = pair.slice(0, idx).trim();
+      const key = pair.slice(idx + 1).trim();
+      if (kid && key) clearKeys[kid] = key;
+    });
+    return clearKeys;
+  }
+
+  function normalizeHdneaCookie(value) {
+    if (!value) return "";
+    let v = value.trim();
+    if (v.indexOf("__hdnea__=") === 0) return v;
+    if (v.indexOf("hdnea=") === 0) return "__hdnea__=" + v.slice(6);
+    return "__hdnea__=" + v;
+  }
+
+  function extractHdneaValue(cookieHeader) {
+    if (!cookieHeader) return "";
+    if (cookieHeader.indexOf("__hdnea__=") === 0) return cookieHeader.slice(10);
+    if (cookieHeader.indexOf("hdnea=") === 0) return cookieHeader.slice(6);
+    return cookieHeader;
+  }
+
+  async function initPlayer() {
+    shaka.polyfill.installAll();
+    if (!shaka.Player.isBrowserSupported()) {
+      setStatus("Browser Not Supported", "err", 0);
+      return;
+    }
+
+    const player = new shaka.Player();
+    await player.attach(video);
+
+    const ui = new shaka.ui.Overlay(player, container, video);
+    ui.configure({
+      addBigPlayButton: true,
+      controlPanelElements: [
+        "play_pause",
+        "mute",
+        "time_and_duration",
+        "spacer",
+        "quality",
+        "picture_in_picture",
+        "fullscreen"
+      ],
+      seekBarColors: {
+        base: "#828282",
+        buffered: "#ffc336",
+        played: "#1fc7ff"
+      }
+    });
+
+    let injectCount = 0;
+    (function tryInject() {
+      if (injectFitButton(container, video)) return;
+      if (++injectCount < 5) setTimeout(tryInject, 150);
+    })();
+
+    // Always use Colors HD — API is bypassed
+    setStatus("Loading Colors HD…", "warn", 0);
+    const channel = {
+      stream_url: CONFIG.fallback.streamUrl,
+      key: CONFIG.fallback.drmKeys,
+      cookie: CONFIG.fallback.cookie,
+      userAgent: CONFIG.fallback.userAgent
+    };
+
+    let rawUrl = channel.stream_url;
+    const parsed = parsePipedSource(rawUrl);
+    let streamUrl = parsed.url;
+    const pipeParams = parsed.params;
+
+    let drmKeys = channel.key;
+    if (pipeParams.drmLicense) {
+      drmKeys = pipeParams.drmLicense.split(",").map(function (s) { return s.trim(); });
+    }
+    const clearKeys = buildClearKeys(drmKeys);
+
+    let cookieHeader = normalizeHdneaCookie(
+      pipeParams.Cookie || channel.cookie || ""
+    );
+    const userAgent =
+      pipeParams["User-Agent"] || channel.userAgent ||
+      "plaYtv/7.1.5 (Linux;Android 13) ExoPlayerLib/2.11.6";
+
+    player.configure({
+      drm: { clearKeys: clearKeys },
+      manifest: { defaultPresentationDelay: 5 },
+      streaming: {
+        lowLatencyMode: true,
+        bufferingGoal: 10,
+        rebufferingGoal: 2,
+        safeSeekOffset: 5
+      }
+    });
+
+    const hdneaValue = extractHdneaValue(cookieHeader);
+
+    player.getNetworkingEngine().registerRequestFilter(function (type, request) {
+      const isMedia =
+        type === shaka.net.NetworkingEngine.RequestType.MANIFEST ||
+        type === shaka.net.NetworkingEngine.RequestType.SEGMENT;
+
+      request.headers["Referer"] = "https://www.jiotv.com/";
+      request.headers["User-Agent"] = userAgent;
+
+      if (cookieHeader) {
+        request.headers["Cookie"] = cookieHeader;
+      }
+
+      if (isMedia && hdneaValue) {
+        request.uris = request.uris.map(function (u) {
+          if (u.indexOf("__hdnea__") !== -1 || u.indexOf("hdnea=") !== -1) return u;
+          const sep = u.indexOf("?") === -1 ? "?" : "&";
+          return u + sep + "__hdnea__=" + hdneaValue;
+        });
+      }
+    });
+
+    try {
+      await player.load(streamUrl);
+      setStatus("Colors HD Live", "live", 4000);
+      video.play().catch(function () {});
+    } catch (e) {
+      console.error(e);
+      setStatus("Error loading Colors HD", "err", 0);
+    }
+
+    video.addEventListener("play", function () {
+      video.muted = false;
+    });
+
+    function unmuteOnce() { video.muted = false; }
+    container.addEventListener("pointerdown", unmuteOnce, { capture: true, once: true });
+    container.addEventListener("click", unmuteOnce, { capture: true, once: true });
+
+    player.addEventListener("error", function (ev) {
+      const err = ev.detail;
+      setStatus("Stream error: " + (err.code || ""), "err", 5000);
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", initPlayer);
+})();
+</script>
+</html>
